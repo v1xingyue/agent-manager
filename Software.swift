@@ -47,7 +47,7 @@ struct AgentSoftware: Identifiable {
     ]
 }
 
-struct Invocation: Hashable {
+struct Invocation: Codable, Hashable {
     let binary: String
     let args: [String]
     var display: String { ([binary] + args).map { $0.contains(" ") ? "«" + $0 + "»" : $0 }.joined(separator: " ") }
@@ -78,7 +78,7 @@ struct Invocation: Hashable {
     }
 }
 
-struct FileTarget: Hashable {
+struct FileTarget: Codable, Hashable {
     let path: String
     let device: UInt64
     let inode: UInt64
@@ -95,7 +95,7 @@ struct FileTarget: Hashable {
     }
 }
 
-enum SoftwareAction: Hashable {
+enum SoftwareAction: Codable, Hashable {
     case command(Invocation)
     case trash(FileTarget)
     case native([FileTarget])
@@ -108,7 +108,7 @@ enum SoftwareAction: Hashable {
     }
 }
 
-struct SoftwareState {
+struct SoftwareState: Codable {
     var installs: [SoftwareAction] = []
     var removals: [SoftwareAction] = []
     var expectedReceipts: [SoftwareAction: SoftwareAction] = [:]
@@ -154,10 +154,15 @@ struct SoftwareInventory {
         return FileTarget.capture(url.path)
     }
 
-    mutating func scan() {
-        let npmBins = executables("npm")
+    mutating func scan(only id: String? = nil, progress: (ScanUpdate) -> Void = { _ in }) {
+        let agents = AgentSoftware.all.filter { id == nil || $0.id == id }
+        progress(ScanUpdate(0, agents.count + 1, "检测安装渠道"))
+        let channels = agents.flatMap(\.channels)
+        let usesNode = channels.contains { if case .npm = $0 { return true }; return false }
+        let usesUV = channels.contains { if case .uv = $0 { return true }; return false }
+        let npmBins = usesNode ? executables("npm") : []
         let brewBins = executables("brew").filter { ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].contains($0) }
-        let uv = executables("uv").first
+        let uv = usesUV ? executables("uv").first : nil
         let pnpm = executables("pnpm").first
         let code = (["/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"] + executables("code")).first { fm.isExecutableFile(atPath: $0) }
         func output(_ tool: String?, _ args: [String]) -> String? {
@@ -175,7 +180,7 @@ struct SoftwareInventory {
             $0.range(of: #"^10\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil
         }.sorted { $0.localizedStandardCompare($1) == .orderedDescending }
         let legacy = versions.first.map { cached.appendingPathComponent($0 + "/bin/pnpm").path }
-        for bin in [pnpm, legacy].compactMap({ $0 }) where fm.isExecutableFile(atPath: bin) {
+        for bin in [pnpm, legacy].compactMap({ $0 }) where usesNode && fm.isExecutableFile(atPath: bin) {
             if let root = output(bin, ["root", "-g"]), let dir = output(bin, ["bin", "-g"]),
                !pnpmRoots.contains(where: { $0.1 == root }) { pnpmRoots.append((bin, root, dir)) }
         }
@@ -184,7 +189,8 @@ struct SoftwareInventory {
 
         let uvRoot = output(uv, ["tool", "dir"])
         let extensions = (try? fm.contentsOfDirectory(atPath: home.appendingPathComponent(".vscode/extensions").path)) ?? []
-        for agent in AgentSoftware.all {
+        for (i, agent) in agents.enumerated() {
+            progress(ScanUpdate(i + 1, agents.count + 1, agent.name))
             var state = SoftwareState()
             var covered = Set<String>()
             func canonical(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
@@ -320,6 +326,7 @@ struct SoftwareInventory {
             }
             rows[agent.id] = state
         }
+        progress(ScanUpdate(agents.count + 1, agents.count + 1, "软件检测完成"))
     }
 }
 
@@ -359,8 +366,10 @@ struct SoftwarePlan: Identifiable {
 }
 
 extension SoftwareInventory {
-    mutating func execute(_ plan: SoftwarePlan, moveToTrash: (FileTarget) throws -> Void = { try $0.trash() }) -> String {
-        self.scan()
+    mutating func execute(_ plan: SoftwarePlan, progress: (ScanUpdate) -> Void = { _ in }, moveToTrash: (FileTarget) throws -> Void = { try $0.trash() }) -> String {
+        let total = plan.steps.count + 2
+        progress(ScanUpdate(0, total, "核对 " + plan.agent.name))
+        self.scan(only: plan.agent.id)
         var completed = 0
         var message: String
         do {
@@ -370,6 +379,7 @@ extension SoftwareInventory {
                 throw Library.Failure("确认后的路径或安装渠道发生变化，请重新查看操作清单。")
             }
             func run(_ action: SoftwareAction) throws {
+                progress(ScanUpdate(completed + 1, total, action.label))
                 switch action {
                 case let .command(cmd): _ = try cmd.run(path: self.path)
                 case let .trash(target): try moveToTrash(target)
@@ -379,7 +389,8 @@ extension SoftwareInventory {
             }
             if case .purge = plan.operation {
                 for step in before.services + before.removals { try run(step) }
-                self.scan()
+                progress(ScanUpdate(completed + 1, total, "核对剩余软件副本"))
+                self.scan(only: plan.agent.id)
                 let remaining = self.rows[plan.agent.id] ?? SoftwareState()
                 guard !remaining.installed, remaining.blockers.isEmpty, remaining.services.isEmpty else {
                     throw Library.Failure("仍有软件副本或后台服务，请检查刷新后的列表。")
@@ -391,7 +402,8 @@ extension SoftwareInventory {
             } else {
                 for step in actual { try run(step) }
             }
-            self.scan()
+            progress(ScanUpdate(total - 1, total, "验证操作结果"))
+            self.scan(only: plan.agent.id)
             let after = self.rows[plan.agent.id] ?? SoftwareState()
             switch plan.operation {
             case .purge where after.installed || !after.cleanup.isEmpty || !after.blockers.isEmpty || !after.services.isEmpty:
@@ -404,7 +416,7 @@ extension SoftwareInventory {
             }
             message = plan.agent.name + "：" + plan.operation.title + "完成。"
         } catch {
-            self.scan()
+            self.scan(only: plan.agent.id)
             message = "已完成 " + String(completed) + " 步。\n" + error.localizedDescription
         }
         return message

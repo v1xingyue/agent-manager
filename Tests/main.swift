@@ -75,10 +75,10 @@ func checkSoftware(in base: URL) throws {
     inventory.scan()
     func run(_ operation: SoftwareOperation) throws {
         let steps = try operation.steps(inventory.rows[agent.id]!)
-        let text = inventory.execute(SoftwarePlan(agent: agent, operation: operation, steps: steps)) { target in
+        let text = inventory.execute(SoftwarePlan(agent: agent, operation: operation, steps: steps), moveToTrash: { target in
             precondition(target.path.hasPrefix(base.resolvingSymlinksInPath().path + "/"))
             try fm.moveItem(atPath: target.path, toPath: base.appendingPathComponent("fixture-trash").path)
-        }
+        })
         precondition(text.contains("完成。"), text)
     }
     try run(.install(inventory.rows[agent.id]!.installs.first!))
@@ -94,14 +94,14 @@ func checkSoftware(in base: URL) throws {
     let stale = SoftwarePlan(agent: agent, operation: .purge, steps: try SoftwareOperation.purge.steps(inventory.rows[agent.id]!))
     try fm.moveItem(at: stateDir, to: base.appendingPathComponent("old-config"))
     try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
-    let staleResult = inventory.execute(stale) { _ in fatalError("Moved an unconfirmed target") }
+    let staleResult = inventory.execute(stale, moveToTrash: { _ in fatalError("Moved an unconfirmed target") })
     precondition(staleResult.contains("重新查看") && fm.fileExists(atPath: stateDir.path))
 
     // Simulate a second install becoming visible after the package manager exits.
     try run(.install(inventory.rows[agent.id]!.installs.first!))
     try Data().write(to: base.appendingPathComponent("another-copy"))
     let purge = SoftwarePlan(agent: agent, operation: .purge, steps: try SoftwareOperation.purge.steps(inventory.rows[agent.id]!))
-    let incomplete = inventory.execute(purge) { _ in fatalError("Purged data still used by another install") }
+    let incomplete = inventory.execute(purge, moveToTrash: { _ in fatalError("Purged data still used by another install") })
     precondition(incomplete.contains("仍有软件副本") && fm.fileExists(atPath: stateDir.path))
 
     let jobs = base.appendingPathComponent("Library/LaunchAgents")
@@ -162,3 +162,45 @@ func checkCompatibility(in home: URL) throws {
 }
 try checkCompatibility(in: fixture.appendingPathComponent("layouts"))
 print("Compatibility checks passed for all built-in products, shared sources, rules and standalone skills")
+
+func checkScanPolicyAndCache(in base: URL) async throws {
+    let now = Date()
+    precondition(ScanPolicy.due(nil, every: ScanPolicy.day, now: now))
+    precondition(!ScanPolicy.due(now.addingTimeInterval(-86399), every: ScanPolicy.day, now: now))
+    precondition(ScanPolicy.due(now.addingTimeInterval(-86400), every: ScanPolicy.day, now: now))
+    precondition(!ScanPolicy.due(.distantPast, every: 0, now: now))
+
+    let source = Source(label: "Fixture", path: base.appendingPathComponent("skills").path, skills: true)
+    let file = try Library.createSkill("receipt-review", in: source)
+    let alias = source.url.appendingPathComponent("linked")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file.deletingLastPathComponent())
+    var index = Catalog(sources: [source], items: try Library.items(source))
+    let changed = index.items.first { $0.name == "receipt-review" }!
+    try "修改后的关键词".write(to: file, atomically: true, encoding: .utf8)
+    index.update(changed)
+    precondition(LibraryFilter(query: "关键词").apply(index.items, skills: true).count == 2)
+
+    let cache = ScanCache(directory: base.appendingPathComponent("private-cache"))
+    let snapshot = ScanSnapshot(scanned: now, value: index)
+    cache.store(snapshot, key: "library-A")
+    cache.store(snapshot, key: "library-B")
+    let restored = await cache.read("library-A", as: Catalog.self)
+    precondition(restored?.value.items.map(\.id) == index.items.map(\.id))
+    precondition(abs(restored!.scanned.timeIntervalSince(now)) < 0.001)
+    try FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    index.update(changed)
+    precondition(index.items.isEmpty)
+    cache.store(ScanSnapshot(scanned: now, value: index), key: "library-A", invalidateOtherLibraries: true)
+    let other = await cache.read("library-B", as: Catalog.self)
+    precondition(other == nil)
+
+    let install = SoftwareAction.command(Invocation(binary: "/example/npm", args: ["install", "-g", "fixture"]))
+    let remove = SoftwareAction.command(Invocation(binary: "/example/npm", args: ["uninstall", "-g", "fixture"]))
+    var state = SoftwareState()
+    state.expectedReceipts[install] = remove
+    cache.store(ScanSnapshot(scanned: now, value: ["Fixture": state]), key: "software")
+    let saved = await cache.read("software", as: [String: SoftwareState].self)
+    precondition(saved?.value["Fixture"]?.expectedReceipts[install] == remove)
+}
+try await checkScanPolicyAndCache(in: fixture.appendingPathComponent("schedule"))
+print("Scan interval, persisted snapshots and targeted index updates passed")

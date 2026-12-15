@@ -8,19 +8,60 @@ import AppKit
     @Published var selected = AgentSoftware.all.first!.id
     var scanned = false
 
+    @Published var lastScan: Date?
+    @Published var progress: ScanUpdate?
+    private var restoring = false
+    private var operationID = UUID()
+
+    func refreshIfDue(interval: Int) {
+        guard !busy, !restoring else { return }
+        if scanned {
+            if ScanPolicy.due(lastScan, every: interval) { refresh() }
+            return
+        }
+        restoring = true
+        Task {
+            let cached = await ScanCache.shared.read("software", as: [String: SoftwareState].self)
+            restoring = false
+            guard !busy, !scanned else { return }
+            if let cached {
+                inventory.rows = cached.value
+                lastScan = cached.scanned
+                scanned = true
+            }
+            if ScanPolicy.due(lastScan, every: interval) { refresh() }
+        }
+    }
+
+    private func reporter(_ title: String) -> (ScanUpdate) -> Void {
+        let id = UUID()
+        operationID = id
+        progress = ScanUpdate(0, 1, title)
+        return { update in
+            DispatchQueue.main.async {
+                if self.busy && self.operationID == id { self.progress = update }
+            }
+        }
+    }
+
     func refresh() {
         guard !busy else { return }
         busy = true
-        status = "正在识别本机安装渠道…"
+        status = "扫描本机软件"
+        let report = reporter(status)
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 var value = SoftwareInventory()
-                value.scan()
+                value.scan(progress: report)
                 return value
             }.value
             inventory = result
+            let now = Date()
+            lastScan = now
+            ScanCache.shared.store(ScanSnapshot(scanned: now, value: result.rows), key: "software")
             scanned = true
             busy = false
+            progress = nil
             status = ""
         }
     }
@@ -28,22 +69,28 @@ import AppKit
     func execute(_ plan: SoftwarePlan) {
         guard !busy else { return }
         busy = true
-        status = "正在" + plan.operation.title + " " + plan.agent.name + "…"
+        status = "正在" + plan.operation.title + " " + plan.agent.name
+        let report = reporter(status)
+        let previous = inventory.rows
         Task {
             let (result, message) = await Task.detached(priority: .userInitiated) {
                 var inventory = SoftwareInventory()
-                let message = inventory.execute(plan)
+                inventory.rows = previous
+                let message = inventory.execute(plan, progress: report)
                 return (inventory, message)
             }.value
             inventory = result
+            if let lastScan { ScanCache.shared.store(ScanSnapshot(scanned: lastScan, value: result.rows), key: "software") }
             status = message
             busy = false
+            progress = nil
         }
     }
 }
 
 struct SoftwareView: View {
     @ObservedObject var model: SoftwareModel
+    let interval: Int
     let customAgents: [String]
     let openLibrary: (String, SectionKind) -> Void
     @State private var query = ""
@@ -78,8 +125,8 @@ struct SoftwareView: View {
                 Button("重新检测") { model.refresh() }.disabled(model.busy)
             }
             if !model.status.isEmpty {
-                HStack { if model.busy { ProgressView().controlSize(.small) }
-                    ScrollView { Text(model.status).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: model.busy ? 24 : 70)
+                VStack(alignment: .leading) { if let update = model.progress { ScanProgressBar(title: model.status, update: update) }
+                    if !model.busy { ScrollView { Text(model.status).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 70) }
                 }
             }
             HSplitView {
@@ -146,7 +193,7 @@ struct SoftwareView: View {
                 }.frame(minWidth: 320)
             }
         }
-        .onAppear { if !model.scanned { model.refresh() } }
+        .onAppear { model.refreshIfDue(interval: interval) }
         .onChange(of: visibleNames) { ids in if !ids.contains(model.selected) { model.selected = ids.first ?? "" } }
         .sheet(item: $plan) { pending in
             VStack(alignment: .leading, spacing: 14) {

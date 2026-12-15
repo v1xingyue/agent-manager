@@ -40,7 +40,28 @@ struct Editor: View {
 
 private struct PreviewKey: Equatable { let id: String?; let revision: Int }
 
+struct ScanProgressBar: View {
+    let title: String
+    let update: ScanUpdate
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack { Text(title).bold(); Text(update.label).lineLimit(1).truncationMode(.middle); Spacer()
+                Text("\(update.done) / \(update.total)").monospacedDigit()
+            }.font(.caption)
+            ProgressView(value: Double(update.done), total: Double(update.total)).progressViewStyle(.linear)
+        }.accessibilityElement(children: .combine)
+    }
+}
+
 struct MainView: View {
+    @AppStorage("automaticScanSeconds") var scanInterval = ScanPolicy.day
+    @State var lastScan: Date?
+    @State var activeKey = ""
+    @State var scanID = UUID()
+    @State var scanProgress = ScanUpdate(0, 1, "读取索引")
+    @State var deletion: ScanUpdate?
+    @State var showSettings = false
+    @Environment(\.scenePhase) var scenePhase
     @AppStorage("project") var project = ""
     @AppStorage("sources") var extraData = Data()
     @StateObject var software = SoftwareModel()
@@ -79,26 +100,77 @@ struct MainView: View {
         if let preferred, visible.contains(where: { $0.id == preferred }) { selection = preferred }
         else if current == nil { selection = visible.first?.id }
     }
-    func reload(preferred: String? = nil) {
+    func reload(force: Bool = true) {
+        let key = ScanCache.libraryKey(project: project, extras: extraData)
+        let changed = key != activeKey
+        guard deletion == nil, changed || (!loading && (force || ScanPolicy.due(lastScan, every: scanInterval))) else { return }
         scanTask?.cancel()
+        let id = UUID()
+        scanID = id
+        if changed {
+            activeKey = key
+            lastScan = nil
+            catalog = Catalog()
+            applyFilter()
+        }
         let folder = project.isEmpty ? nil : URL(fileURLWithPath: project)
         let custom = extras
         loading = true
+        scanProgress = ScanUpdate(0, 1, changed ? "读取本地索引" : "查找来源")
         scanTask = Task { @MainActor in
+            defer { if scanID == id { loading = false } }
+            if changed && !force, let cached = await ScanCache.shared.read(key, as: Catalog.self) {
+                guard !Task.isCancelled, scanID == id else { return }
+                catalog = cached.value
+                lastScan = cached.scanned
+                applyFilter()
+                revision += 1
+                if !ScanPolicy.due(cached.scanned, every: scanInterval) { return }
+            }
+            guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) {
-                try Catalog.load(home: FileManager.default.homeDirectoryForCurrentUser, project: folder, extras: custom)
+                var lastUpdate = Date.distantPast
+                return try Catalog.load(home: FileManager.default.homeDirectoryForCurrentUser, project: folder, extras: custom) { progress in
+                    if progress.done == progress.total || Date().timeIntervalSince(lastUpdate) >= 0.08 {
+                        lastUpdate = Date()
+                        DispatchQueue.main.async { if scanID == id && loading { scanProgress = progress } }
+                    }
+                }
             }
             do {
                 let snapshot = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, scanID == id else { return }
                 catalog = snapshot
+                lastScan = Date()
                 if !sourceChoices.contains(where: { $0.id == filter.sourceID }) { filter.sourceID = "" }
-                applyFilter(preferred: preferred)
+                applyFilter()
                 revision += 1
-                if !snapshot.errors.isEmpty { error = snapshot.errors.joined(separator: "\n") }
+                if snapshot.errors.isEmpty {
+                    ScanCache.shared.store(ScanSnapshot(scanned: lastScan!, value: snapshot), key: key)
+                } else { error = snapshot.errors.joined(separator: "\n") }
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-            if !Task.isCancelled { loading = false }
         }
+    }
+
+    func automaticCheck() {
+        reload(force: false)
+        if software.scanned || section == .software { software.refreshIfDue(interval: scanInterval) }
+    }
+
+    func acceptChange(_ snapshot: Catalog, preferred: String? = nil) {
+        scanID = UUID()
+        scanTask?.cancel()
+        loading = false
+        catalog = snapshot
+        applyFilter(preferred: preferred)
+        revision += 1
+        ScanCache.shared.store(ScanSnapshot(scanned: lastScan ?? .distantPast, value: snapshot), key: activeKey, invalidateOtherLibraries: true)
+    }
+
+    func updateItem(_ item: Item, select: Bool = false) {
+        var updated = catalog
+        updated.update(item)
+        acceptChange(updated, preferred: select ? item.id : nil)
     }
 
     @ViewBuilder var softwareFilters: some View {
@@ -130,8 +202,24 @@ struct MainView: View {
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
             guard alert.runModal() == .alertSecondButtonReturn else { return }
-            try Library.trash(item, confirmed: target)
-            reload()
+            scanTask?.cancel()
+            scanID = UUID()
+            loading = false
+            let previous = catalog
+            deletion = ScanUpdate(0, 2, "移到废纸篓")
+            Task { @MainActor in
+                defer { deletion = nil }
+                do {
+                    try await Task.detached(priority: .userInitiated) { try Library.trash(item, confirmed: target) }.value
+                    deletion = ScanUpdate(1, 2, "更新索引")
+                    let updated = await Task.detached(priority: .userInitiated) {
+                        var snapshot = previous
+                        snapshot.update(item)
+                        return snapshot
+                    }.value
+                    acceptChange(updated)
+                } catch { self.error = error.localizedDescription }
+            }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -172,7 +260,7 @@ struct MainView: View {
         section = .sources
     }
     func store(_ list: [Source]) {
-        do { extraData = try JSONEncoder().encode(list); reload() } catch { self.error = error.localizedDescription }
+        do { extraData = try JSONEncoder().encode(list); reload(force: false) } catch { self.error = error.localizedDescription }
     }
     var body: some View {
         NavigationSplitView {
@@ -186,19 +274,31 @@ struct MainView: View {
                 }
                 if section == .skills || section == .entries { Divider(); softwareFilters }
                 Spacer(minLength: 0)
+                Button { showSettings.toggle() } label: { Label("扫描设置", systemImage: "gearshape") }
+                    .popover(isPresented: $showSettings) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Picker("自动扫描频率", selection: $scanInterval) {
+                                Text("每小时").tag(3600); Text("每 6 小时").tag(21600)
+                                Text("每天").tag(ScanPolicy.day); Text("每周").tag(604800); Text("仅手动").tag(0)
+                            }
+                            if let lastScan { Text("配置上次扫描  " + lastScan.formatted()).font(.caption) }
+                            if let date = software.lastScan { Text("软件上次扫描  " + date.formatted()).font(.caption) }
+                        }.padding().frame(width: 290)
+                    }
                 Text(project.isEmpty ? "个人配置" : URL(fileURLWithPath: project).lastPathComponent).font(.headline).lineLimit(1).help(project)
-                Button("选择项目…") { if let url = choose(true, title: "选择项目根目录") { project = url.path; filter.sourceID = ""; reload() } }
-                if !project.isEmpty { Button("移除项目选择") { project = ""; filter.sourceID = ""; reload() } }
+                Button("选择项目…") { if let url = choose(true, title: "选择项目根目录") { project = url.path; filter.sourceID = ""; reload(force: false) } }
+                if !project.isEmpty { Button("移除项目选择") { project = ""; filter.sourceID = ""; reload(force: false) } }
             }.padding(14).navigationSplitViewColumnWidth(175)
         } detail: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text(section.rawValue).font(.largeTitle.bold()); Spacer()
                     if section == .skills { Button("新建技能") { destination = filter.sourceID.isEmpty ? (sourceChoices.first?.id ?? "") : filter.sourceID; name = ""; newSkill = true }.disabled(sourceChoices.isEmpty) }
                     if section == .sources { Menu("添加来源") { Button("技能目录…") { addSource(true) }; Button("入口文件…") { addSource(false) } } }
-                    if loading { ProgressView().controlSize(.small).help("正在扫描配置目录") }
-                    if section != .software { Button { reload() } label: { Image(systemName: "arrow.clockwise") }.help("刷新").keyboardShortcut("r") }
+                    if section != .software { Button { reload() } label: { Image(systemName: "arrow.clockwise") }.help("立即扫描").keyboardShortcut("r").disabled(loading) }
                 }
-                if section == .software { SoftwareView(model: software, customAgents: extras.flatMap(\.software)) { agent, target in
+                if let deletion { ScanProgressBar(title: "删除技能", update: deletion) }
+                else if loading { ScanProgressBar(title: "配置索引", update: scanProgress) }
+                if section == .software { SoftwareView(model: software, interval: scanInterval, customAgents: extras.flatMap(\.software)) { agent, target in
                     section = target
                     filter = LibraryFilter(app: agent)
                     applyFilter()
@@ -254,7 +354,16 @@ struct MainView: View {
                 }
             }.padding(20)
         }.frame(minWidth: 840, minHeight: 490)
-        .onAppear { reload() }
+        .disabled(deletion != nil)
+        .onAppear { automaticCheck() }
+        .onChange(of: scanInterval) { _ in automaticCheck() }
+        .onChange(of: scenePhase) { phase in if phase == .active { automaticCheck() } }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                automaticCheck()
+            }
+        }
         .onChange(of: filter) { _ in applyFilter() }
         .task(id: PreviewKey(id: selection, revision: revision)) {
             preview = ""
@@ -267,7 +376,7 @@ struct MainView: View {
                 preview = value
             } catch { if !Task.isCancelled { preview = error.localizedDescription } }
         }
-        .sheet(item: $draft) { item in Editor(item) { reload() } }
+        .sheet(item: $draft) { item in Editor(item) { updateItem(item.item) } }
         .sheet(isPresented: $newSkill) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("新建技能").font(.title2.bold())
@@ -276,7 +385,7 @@ struct MainView: View {
                 TextField("技能名，例如 review-notes", text: $name)
                 HStack { Spacer(); Button("取消") { newSkill = false }; Button("创建") {
                     guard let source = sources.first(where: { $0.id == destination }) else { return }
-                    do { let url = try Library.createSkill(name, in: source); filter.query = ""; filter.sourceID = source.id; reload(preferred: Item(url: url, source: source).id); newSkill = false }
+                    do { let url = try Library.createSkill(name, in: source); filter.query = ""; filter.sourceID = source.id; updateItem(Item(url: url, source: source), select: true); newSkill = false }
                     catch { self.error = error.localizedDescription; newSkill = false }
                 }.keyboardShortcut(.defaultAction) }
             }.padding(24).frame(width: 440)

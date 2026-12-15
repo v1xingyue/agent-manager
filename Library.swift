@@ -13,16 +13,18 @@ struct Source: Hashable, Codable, Identifiable {
     var url: URL { URL(fileURLWithPath: path) }
 }
 
-struct Item: Identifiable {
+struct Item: Codable, Identifiable {
     let url: URL
     let source: Source
     let id: String
     let name: String
     let exists: Bool
     let singleFile: Bool
+    let resolvedPath: String
     let searchText: String
 
     init(url: URL, source: Source, body: String = "", singleFile: Bool = false) {
+        resolvedPath = url.resolvingSymlinksInPath().standardizedFileURL.path
         self.singleFile = singleFile
         self.url = url
         self.source = source
@@ -173,22 +175,38 @@ struct LibraryFilter: Equatable {
     }
 }
 
-struct Catalog {
+struct Catalog: Codable {
     var sources = [Source]()
     var items = [Item]()
     var errors = [String]()
 
-    static func load(home: URL, project: URL?, extras: [Source]) throws -> Catalog {
+    static func load(home: URL, project: URL?, extras: [Source], progress: (ScanUpdate) -> Void = { _ in }) throws -> Catalog {
         var index = Catalog()
         index.sources = Library.sources(home: home, project: project, extras: extras)
-        for source in index.sources {
+        for (i, source) in index.sources.enumerated() {
+            progress(ScanUpdate(i, index.sources.count, source.displayLabel))
             try Task.checkCancellation()
             do { index.items += try Library.items(source) }
             catch is CancellationError { throw CancellationError() }
             catch { index.errors.append(source.path + " — " + error.localizedDescription) }
         }
         index.items.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        progress(ScanUpdate(index.sources.count, index.sources.count, "索引完成"))
         return index
+    }
+
+    mutating func update(_ changed: Item) {
+        let affected = items.filter { $0.id == changed.id || $0.resolvedPath == changed.resolvedPath }
+        let ids = Set(affected.map(\.id))
+        items.removeAll { ids.contains($0.id) }
+        let candidates = affected.contains { $0.id == changed.id } ? affected : affected + [changed]
+        for item in candidates {
+            let exists = FileManager.default.fileExists(atPath: item.url.path)
+            if item.source.skills && !exists { continue }
+            let body = item.source.skills ? (try? String(contentsOf: item.url, encoding: .utf8)) ?? "" : ""
+            items.append(Item(url: item.url, source: item.source, body: body, singleFile: item.singleFile))
+        }
+        items.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     static func preview(_ item: Item) throws -> String {
