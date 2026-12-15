@@ -21,10 +21,13 @@ struct Item: Codable, Identifiable {
     let exists: Bool
     let singleFile: Bool
     let resolvedPath: String
+    let isSourceManifest: Bool
+    var deletesFile: Bool { singleFile || isSourceManifest }
     let searchText: String
 
     init(url: URL, source: Source, body: String = "", singleFile: Bool = false) {
         resolvedPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        isSourceManifest = source.skills && !singleFile && url.deletingLastPathComponent().standardizedFileURL.path == source.url.standardizedFileURL.path
         self.singleFile = singleFile
         self.url = url
         self.source = source
@@ -41,11 +44,15 @@ enum Library {
         Compatibility.sources(home: home, project: project, extras: extras, environment: ProcessInfo.processInfo.environment)
     }
 
-    static func items(_ source: Source) throws -> [Item] {
+    static func items(_ source: Source, report: (String) -> Void = { _ in }) throws -> [Item] {
         if !source.skills { return [Item(url: source.url, source: source)] }
         guard FileManager.default.fileExists(atPath: source.path) else { return [] }
         // Category directories may contain skills. Stop at each manifest so bundled
         // examples are not listed as independent skills. Follow linked skills safely.
+        let rootManifest = source.url.appendingPathComponent("SKILL.md")
+        if (try? rootManifest.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            return [Item(url: rootManifest, source: source, body: (try? String(contentsOf: rootManifest, encoding: .utf8)) ?? "")]
+        }
         var found = [Item]()
         func scan(_ folder: URL, ancestors: Set<String>) throws {
             try Task.checkCancellation()
@@ -70,7 +77,9 @@ enum Library {
                     let content = (try? String(contentsOf: manifest, encoding: .utf8)) ?? ""
                     found.append(Item(url: manifest, source: source, body: content))
                 } else {
-                    try scan(location, ancestors: ancestors.union([real]))
+                    do { try scan(location, ancestors: ancestors.union([real])) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { report(location.path + " — " + error.localizedDescription) }
                 }
             }
         }
@@ -92,7 +101,7 @@ enum Library {
     }
 
     static func trashTarget(for item: Item) throws -> TrashTarget {
-        let folder = item.singleFile ? item.url : item.url.deletingLastPathComponent()
+        let folder = item.deletesFile ? item.url : item.url.deletingLastPathComponent()
         let root = item.source.url.standardizedFileURL.path
         let validManifest = item.singleFile
             ? item.url.pathExtension.lowercased() == "md" && item.url.deletingLastPathComponent().standardizedFileURL.path == root
@@ -112,7 +121,7 @@ enum Library {
         let target = parent.appendingPathComponent(folder.lastPathComponent, isDirectory: false)
         let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
         let kind = attributes[.type] as? FileAttributeType
-        guard kind == (item.singleFile ? .typeRegular : .typeDirectory) || kind == .typeSymbolicLink,
+        guard kind == (item.deletesFile ? .typeRegular : .typeDirectory) || kind == .typeSymbolicLink,
               let inode = attributes[.systemFileNumber] as? NSNumber,
               let device = attributes[.systemNumber] as? NSNumber else {
             throw Failure("无法识别技能目录，请刷新后重试。")
@@ -186,7 +195,10 @@ struct Catalog: Codable {
         for (i, source) in index.sources.enumerated() {
             progress(ScanUpdate(i, index.sources.count, source.displayLabel))
             try Task.checkCancellation()
-            do { index.items += try Library.items(source) }
+            do {
+                let rows = try Library.items(source) { index.errors.append($0) }
+                index.items.append(contentsOf: rows)
+            }
             catch is CancellationError { throw CancellationError() }
             catch { index.errors.append(source.path + " — " + error.localizedDescription) }
         }

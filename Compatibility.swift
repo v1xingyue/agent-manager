@@ -72,7 +72,7 @@ enum Compatibility {
 
     static func sources(home: URL, project: URL?, extras: [Source], environment: [String: String]) -> [Source] {
         let fm = FileManager.default
-        let roots = [(".codex", "CODEX_HOME"), (".pi/agent", "PI_CODING_AGENT_DIR"), (".hermes", "HERMES_HOME"), (".openclaw", "OPENCLAW_STATE_DIR"), (".config", "XDG_CONFIG_HOME")]
+        let roots = [(".claude", "CLAUDE_CONFIG_DIR"), (".codex", "CODEX_HOME"), (".pi/agent", "PI_CODING_AGENT_DIR"), (".hermes", "HERMES_HOME"), (".openclaw", "OPENCLAW_STATE_DIR"), (".config", "XDG_CONFIG_HOME")]
         func personal(_ path: String) -> URL {
             for (prefix, variable) in roots where path == prefix || path.hasPrefix(prefix + "/") {
                 if let value = environment[variable], value.hasPrefix("/") {
@@ -105,11 +105,33 @@ enum Compatibility {
             }.sorted { $0.path < $1.path }
             for file in files.isEmpty ? [folder.appendingPathComponent(rule.starter)] : files { add(file, agent, scope, skills: false) }
         }
+        func subdirectories(_ parent: URL) -> [URL] {
+            ((try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
+                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                .sorted { $0.path < $1.path }
+        }
         for agent in AgentSoftware.all {
             let layout = agent.layout
             for path in layout.personalSkills { add(personal(path), agent, "个人", skills: true) }
             for path in layout.personalEntries { add(personal(path), agent, "个人", skills: false) }
             for rule in layout.personalRules { rules(personal(rule.path), rule, agent, "个人") }
+            if ["claude", "codex"].contains(agent.command) {
+                let base = personal(agent.command == "claude" ? ".claude" : ".codex")
+                let cache = base.appendingPathComponent("plugins/cache")
+                for marketplace in subdirectories(cache) {
+                    for plugin in subdirectories(marketplace) {
+                        for version in subdirectories(plugin) {
+                            let skills = version.appendingPathComponent("skills")
+                            if (try? skills.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                                let label = agent.name + " · " + plugin.lastPathComponent + " " + version.lastPathComponent
+                                merge(Source(label: label, path: skills.standardizedFileURL.path, skills: true, apps: [agent.name], scope: "插件"))
+                            }
+                        }
+                    }
+                }
+                let system = base.appendingPathComponent("skills/.system")
+                if agent.command == "codex", fm.fileExists(atPath: system.path) { add(system, agent, "系统", skills: true) }
+            }
             if agent.command == "openclaw" {
                 let base = personal(".openclaw")
                 let dirs = (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.isDirectoryKey])) ?? []

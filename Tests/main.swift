@@ -204,3 +204,28 @@ func checkScanPolicyAndCache(in base: URL) async throws {
 }
 try await checkScanPolicyAndCache(in: fixture.appendingPathComponent("schedule"))
 print("Scan interval, persisted snapshots and targeted index updates passed")
+
+func checkSkillDiscovery(in home: URL) throws {
+    let fm = FileManager.default
+    let paths = [
+        ".codex/skills/.system/demo/SKILL.md",
+        ".codex/plugins/cache/vendor/tool/1/skills/first/SKILL.md",
+        ".claude/plugins/cache/vendor/tool/2/skills/second/SKILL.md"
+    ]
+    for path in paths { try Library.write(home.appendingPathComponent(path), original: nil, content: "plugin-fixture") }
+    let sources = Compatibility.sources(home: home, project: nil, extras: [], environment: [:])
+    let rows = try sources.filter { ["插件", "系统"].contains($0.location) }.flatMap { try Library.items($0) }
+    precondition(rows.count == 3 && Set(rows.map(\.id)).count == 3)
+    precondition(LibraryFilter(app: "Codex CLI", scope: "插件").apply(rows, skills: true).count == 1)
+    precondition(LibraryFilter(app: "Claude Code", query: "plugin-fixture").apply(rows, skills: true).count == 1)
+    let selected = Source(label: "Custom", path: home.appendingPathComponent("one-skill").path, skills: true)
+    let file = selected.url.appendingPathComponent("SKILL.md")
+    try Library.write(file, original: nil, content: "root manifest")
+    let single = try Library.items(selected)
+    precondition(single.count == 1 && single[0].name == "one-skill")
+    let target = try Library.trashTarget(for: single[0])
+    precondition(target.url.path == file.resolvingSymlinksInPath().path)
+    precondition(fm.fileExists(atPath: selected.path))
+}
+try checkSkillDiscovery(in: fixture.appendingPathComponent("discovery"))
+print("System skills, two plugin layouts and single-skill sources passed")

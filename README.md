@@ -51,6 +51,8 @@ open "Agent Manager.app"
 | Amp | `~/.config/agents/skills`、项目 `.agents/skills` | `~/.config/amp/AGENTS.md`、项目 `AGENTS.md` |
 | Kimi Code CLI | `.kimi/skills`、`.agents/skills` | 项目 `AGENTS.md` |
 
+- 点击侧栏「技能库」可返回全部技能。Claude Code 和 Codex 的本地插件缓存可按「插件」筛选，Codex 的内置技能位于「系统」范围。插件缓存可能同时包含多个版本。
+- 添加自定义技能来源时，可以选择包含多个技能的目录，也可以直接选择一个含有 `SKILL.md` 的目录。后一种情况下，删除操作会移动入口文件并保留所选目录。
 - 支持标准目录型 `SKILL.md`；Pi、OpenHands 和 Kimi 的技能目录还会扫描根层独立 Markdown 技能。项目规则目录扫描表中对应后缀的直接子文件。
 - 在「配置来源」添加文件或目录时，可选已有 Agent 或输入新的名称。自定义 Agent 会出现在软件列表，也可按名称筛选。安装和卸载操作需要对应的软件适配。
 - 列表展示工具可能使用的位置，各版本的启用状态、文件优先级及覆盖关系由 Agent 自身决定。例如 Kimi 可按配置选择不同的技能根目录。OpenClaw 会识别默认工作区及本地配置显式指定的工作区。

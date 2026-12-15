@@ -84,14 +84,24 @@ struct MainView: View {
     var sources: [Source] { catalog.sources }
     var sectionSources: [Source] { sources.filter { $0.skills == (section == .skills) } }
     var sourceChoices: [Source] { sectionSources.filter { filter.matches($0) } }
+    var creationSources: [Source] {
+        let singleRoots = Set(catalog.items.filter(\.isSourceManifest).map(\.source.id))
+        return sourceChoices.filter { !singleRoots.contains($0.id) && !["插件", "系统"].contains($0.location) }
+    }
+    var preferredDestination: String? {
+        creationSources.first(where: { $0.id == filter.sourceID })?.id ?? creationSources.first?.id
+    }
     var emptyMessage: String {
+        if loading { return "正在读取技能与入口…" }
         if section == .skills && filter.app == "Aider" && sourceChoices.isEmpty {
             return "Aider 通过 .aider.conf.yml 的 read 选项引用约定文件。可在「Agent 入口」管理该配置。"
         }
         if project.isEmpty && section == .entries && !filter.app.isEmpty && sourceChoices.isEmpty {
             return "选择项目根目录以查看项目级入口，或在「配置来源」关联其他文件。"
         }
-        return "没有匹配的项目"
+        let count = catalog.items.lazy.filter { $0.source.skills == (section == .skills) }.count
+        if count > 0 { return "当前条件没有匹配项。全部来源共有 " + String(count) + " 项。" }
+        return section == .skills ? "当前来源尚未发现技能。" : "尚未发现入口。"
     }
     var current: Item? { visible.first { $0.id == selection } }
 
@@ -197,7 +207,7 @@ struct MainView: View {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "将「" + item.name + "」移到废纸篓？"
-            let impact = target.isLink ? "将移除此位置的符号链接，原技能仍可在目标目录使用。" : item.singleFile ? "将移动这个技能文件。" : "将移动整个技能目录及其附属文件。指向此目录的其他 Agent 链接也会受影响。"
+            let impact = target.isLink ? "将移除此位置的符号链接，原技能仍可在目标目录使用。" : item.deletesFile ? "将移动这个技能文件。所在目录和其他文件会保留。" : "将移动整个技能目录及其附属文件。指向此目录的其他 Agent 链接也会受影响。"
             alert.informativeText = impact + "\n\n" + target.url.path
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
@@ -267,7 +277,7 @@ struct MainView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("工作空间").font(.caption.bold()).foregroundStyle(.secondary)
                 ForEach(SectionKind.allCases, id: \.self) { part in
-                    Button { section = part; filter.sourceID = ""; applyFilter() } label: {
+                    Button { section = part; filter = LibraryFilter(); applyFilter() } label: {
                         Label(part.rawValue, systemImage: part.icon).frame(maxWidth: .infinity, alignment: .leading).padding(8)
                             .background(section == part ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7))
                     }.buttonStyle(.plain)
@@ -292,7 +302,7 @@ struct MainView: View {
         } detail: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text(section.rawValue).font(.largeTitle.bold()); Spacer()
-                    if section == .skills { Button("新建技能") { destination = filter.sourceID.isEmpty ? (sourceChoices.first?.id ?? "") : filter.sourceID; name = ""; newSkill = true }.disabled(sourceChoices.isEmpty) }
+                    if section == .skills { Button("新建技能") { destination = preferredDestination ?? ""; name = ""; newSkill = true }.disabled(creationSources.isEmpty) }
                     if section == .sources { Menu("添加来源") { Button("技能目录…") { addSource(true) }; Button("入口文件…") { addSource(false) } } }
                     if section != .software { Button { reload() } label: { Image(systemName: "arrow.clockwise") }.help("立即扫描").keyboardShortcut("r").disabled(loading) }
                 }
@@ -317,7 +327,7 @@ struct MainView: View {
                     HStack {
                         Picker("范围", selection: Binding(get: { filter.scope }, set: { filter.scope = $0; filter.sourceID = "" })) {
                             Text("全部").tag("")
-                            ForEach(["个人", "工作区", "项目", "自定义"], id: \.self) { Text($0).tag($0) }
+                            ForEach((["个人", "工作区", "项目", "自定义"] + ["插件", "系统"].filter { scope in sectionSources.contains { $0.location == scope } }), id: \.self) { Text($0).tag($0) }
                         }.pickerStyle(.segmented).fixedSize()
                         Menu {
                             Button("全部来源") { filter.sourceID = "" }
@@ -347,7 +357,13 @@ struct MainView: View {
                                 }
                                 Divider()
                                 ScrollView { Text(item.exists ? preview : "此位置尚无入口文件。").font(.system(.body, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                            } else { Text(visible.isEmpty ? emptyMessage : "选择一项以查看内容").foregroundStyle(.secondary) }
+                            } else {
+                                Text(visible.isEmpty ? emptyMessage : "选择一项以查看内容").foregroundStyle(.secondary)
+                                if visible.isEmpty && !loading {
+                                    if filter != LibraryFilter() { Button("显示全部") { filter = LibraryFilter() } }
+                                    else if section == .skills { Button("添加技能来源…") { addSource(true) } }
+                                }
+                            }
                             Spacer(minLength: 0)
                         }.padding(.leading, 14).frame(minWidth: 290, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
@@ -380,7 +396,7 @@ struct MainView: View {
         .sheet(isPresented: $newSkill) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("新建技能").font(.title2.bold())
-                Picker("技能目录", selection: $destination) { ForEach(sourceChoices) { Text($0.displayLabel + " · " + $0.path).tag($0.id) } }
+                Picker("技能目录", selection: $destination) { ForEach(creationSources) { Text($0.displayLabel + " · " + $0.path).tag($0.id) } }
                 if let source = sources.first(where: { $0.id == destination }) { Text(source.path).font(.caption).foregroundStyle(.secondary) }
                 TextField("技能名，例如 review-notes", text: $name)
                 HStack { Spacer(); Button("取消") { newSkill = false }; Button("创建") {
