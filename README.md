@@ -1,3 +1,5 @@
+<img src="Assets/AppIcon.png" width="96" height="96" alt="Agent Manager 应用图标">
+
 # Agent Manager
 
 一个用 SwiftUI 编写的 macOS 本地应用，用来搜索和编辑不同 Agent 已有的技能与指令文件。可以直接打开各工具自己的目录，保留原来的文件布局。
