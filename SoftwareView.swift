@@ -5,6 +5,7 @@ import AppKit
     @Published var inventory = SoftwareInventory()
     @Published var busy = false
     @Published var status = ""
+    @Published var selected = AgentSoftware.all.first!.id
     var scanned = false
 
     func refresh() {
@@ -43,7 +44,8 @@ import AppKit
 
 struct SoftwareView: View {
     @ObservedObject var model: SoftwareModel
-    @State private var selected = AgentSoftware.all.first!.id
+    let customAgents: [String]
+    let openLibrary: (String, SectionKind) -> Void
     @State private var query = ""
     @State private var installedOnly = false
     @State private var plan: SoftwarePlan?
@@ -53,6 +55,12 @@ struct SoftwareView: View {
             (query.isEmpty || ($0.name + " " + $0.command).localizedCaseInsensitiveContains(query)) &&
             (!installedOnly || model.inventory.rows[$0.id]?.installed == true)
         }
+    }
+    var visibleNames: [String] {
+        let names = agents.map(\.name)
+        guard !installedOnly else { return names }
+        let builtin = Set(AgentSoftware.all.map(\.name))
+        return names + Set(customAgents).subtracting(builtin).filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.sorted()
     }
     func prepare(_ agent: AgentSoftware, _ operation: SoftwareOperation) {
         do {
@@ -75,17 +83,21 @@ struct SoftwareView: View {
                 }
             }
             HSplitView {
-                List(agents, selection: Binding<String?>(get: { selected }, set: { if let id = $0 { selected = id } })) { agent in
-                    HStack { Text(agent.name); Spacer()
-                        if model.inventory.rows[agent.id]?.installed == true { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("已安装") }
-                    }.tag(agent.id)
+                List(visibleNames, id: \.self, selection: Binding<String?>(get: { model.selected }, set: { if let id = $0 { model.selected = id } })) { name in
+                    HStack { Text(name); Spacer()
+                        if model.inventory.rows[name]?.installed == true { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("已安装") }
+                    }.tag(name)
                 }.frame(minWidth: 170, idealWidth: 200)
                 ScrollView {
-                    if let agent = agents.first(where: { $0.id == selected }) {
+                    if let agent = agents.first(where: { $0.id == model.selected }) {
                         let state = model.inventory.rows[agent.id] ?? SoftwareState()
                         VStack(alignment: .leading, spacing: 12) {
                             Text(agent.name).font(.title2.bold())
                             Text(!model.scanned ? "等待检测" : state.installed ? "已检测到安装" : state.cleanup.isEmpty ? "未检测到安装" : "检测到残留数据").foregroundStyle(.secondary)
+                            HStack {
+                                Button("查看技能") { openLibrary(agent.name, .skills) }
+                                Button("查看入口") { openLibrary(agent.name, .entries) }
+                            }
                             Link("官方安装说明", destination: URL(string: agent.site)!)
                             if !state.locations.isEmpty {
                                 Text("安装位置").font(.headline)
@@ -121,12 +133,21 @@ struct SoftwareView: View {
                                 }
                             }
                         }.padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
+                    } else if visibleNames.contains(model.selected) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(model.selected).font(.title2.bold())
+                            Text("自定义配置来源").foregroundStyle(.secondary)
+                            HStack {
+                                Button("查看技能") { openLibrary(model.selected, .skills) }
+                                Button("查看入口") { openLibrary(model.selected, .entries) }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
                     } else { Text("没有匹配的软件").foregroundStyle(.secondary) }
                 }.frame(minWidth: 320)
             }
         }
         .onAppear { if !model.scanned { model.refresh() } }
-        .onChange(of: agents.map(\.id)) { ids in if !ids.contains(selected) { selected = ids.first ?? "" } }
+        .onChange(of: visibleNames) { ids in if !ids.contains(model.selected) { model.selected = ids.first ?? "" } }
         .sheet(item: $plan) { pending in
             VStack(alignment: .leading, spacing: 14) {
                 Text(pending.operation.title + " " + pending.agent.name).font(.title2.bold())

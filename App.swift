@@ -63,6 +63,15 @@ struct MainView: View {
     var sources: [Source] { catalog.sources }
     var sectionSources: [Source] { sources.filter { $0.skills == (section == .skills) } }
     var sourceChoices: [Source] { sectionSources.filter { filter.matches($0) } }
+    var emptyMessage: String {
+        if section == .skills && filter.app == "Aider" && sourceChoices.isEmpty {
+            return "Aider 通过 .aider.conf.yml 的 read 选项引用约定文件。可在「Agent 入口」管理该配置。"
+        }
+        if project.isEmpty && section == .entries && !filter.app.isEmpty && sourceChoices.isEmpty {
+            return "选择项目根目录以查看项目级入口，或在「配置来源」关联其他文件。"
+        }
+        return "没有匹配的项目"
+    }
     var current: Item? { visible.first { $0.id == selection } }
 
     func applyFilter(preferred: String? = nil) {
@@ -96,7 +105,7 @@ struct MainView: View {
         Text("软件").font(.caption.bold()).foregroundStyle(.secondary)
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach([""] + Set(sectionSources.flatMap(\.software)).sorted(), id: \.self) { app in
+                ForEach([""] + Set(AgentSoftware.all.map(\.name) + extras.flatMap(\.software)).sorted(), id: \.self) { app in
                     Button { filter.app = app; filter.sourceID = "" } label: {
                         HStack {
                             Text(app.isEmpty ? "全部软件" : app)
@@ -116,7 +125,7 @@ struct MainView: View {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "将「" + item.name + "」移到废纸篓？"
-            let impact = target.isLink ? "将移除此位置的符号链接，原技能仍可在目标目录使用。" : "将移动整个技能目录及其附属文件。指向此目录的其他 Agent 链接也会受影响。"
+            let impact = target.isLink ? "将移除此位置的符号链接，原技能仍可在目标目录使用。" : item.singleFile ? "将移动这个技能文件。" : "将移动整个技能目录及其附属文件。指向此目录的其他 Agent 链接也会受影响。"
             alert.informativeText = impact + "\n\n" + target.url.path
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
@@ -140,8 +149,26 @@ struct MainView: View {
     }
     func addSource(_ skills: Bool) {
         guard let url = choose(skills, title: skills ? "选择包含各技能子目录的文件夹" : "选择 Agent 入口文件") else { return }
-        let source = Source(label: url.deletingLastPathComponent().lastPathComponent + " · " + url.lastPathComponent, path: url.path, skills: skills)
-        if !sources.contains(where: { $0.id == source.id }) { store(extras + [source]) }
+        let prompt = NSAlert()
+        prompt.messageText = "此来源属于哪个 Agent？"
+        prompt.informativeText = url.path
+        let box = NSComboBox(frame: NSRect(x: 0, y: 0, width: 340, height: 28))
+        box.addItems(withObjectValues: Array(Set(AgentSoftware.all.map(\.name) + extras.flatMap(\.software))).sorted())
+        box.placeholderString = "选择已有 Agent，或输入新 Agent 名称"
+        box.stringValue = filter.app
+        prompt.accessoryView = box
+        prompt.window.initialFirstResponder = box
+        prompt.addButton(withTitle: "添加")
+        prompt.addButton(withTitle: "取消")
+        guard prompt.runModal() == .alertFirstButtonReturn else { return }
+        let name = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = name.isEmpty ? "自定义" : name
+        let source = Source(label: owner + " · 自定义", path: url.standardizedFileURL.path, skills: skills, apps: [owner], scope: "自定义")
+        var saved = extras
+        if let i = saved.firstIndex(where: { $0.id == source.id }) {
+            saved[i].apps = Array(Set(saved[i].software + [owner])).sorted()
+        } else { saved.append(source) }
+        store(saved)
         section = .sources
     }
     func store(_ list: [Source]) {
@@ -166,15 +193,19 @@ struct MainView: View {
         } detail: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text(section.rawValue).font(.largeTitle.bold()); Spacer()
-                    if section == .skills { Button("新建技能") { destination = filter.sourceID.isEmpty ? (sourceChoices.first?.id ?? sources.first { $0.skills }?.id ?? "") : filter.sourceID; name = ""; newSkill = true } }
+                    if section == .skills { Button("新建技能") { destination = filter.sourceID.isEmpty ? (sourceChoices.first?.id ?? "") : filter.sourceID; name = ""; newSkill = true }.disabled(sourceChoices.isEmpty) }
                     if section == .sources { Menu("添加来源") { Button("技能目录…") { addSource(true) }; Button("入口文件…") { addSource(false) } } }
                     if loading { ProgressView().controlSize(.small).help("正在扫描配置目录") }
                     if section != .software { Button { reload() } label: { Image(systemName: "arrow.clockwise") }.help("刷新").keyboardShortcut("r") }
                 }
-                if section == .software { SoftwareView(model: software) } else if section == .sources {
+                if section == .software { SoftwareView(model: software, customAgents: extras.flatMap(\.software)) { agent, target in
+                    section = target
+                    filter = LibraryFilter(app: agent)
+                    applyFilter()
+                } } else if section == .sources {
                     List(sources) { source in
-                        HStack { VStack(alignment: .leading) { Text(source.label + (source.skills ? " · 技能目录" : " · 入口文件")).bold(); Text(source.path).font(.caption).textSelection(.enabled) }; Spacer()
-                            if extras.contains(source) { Button("移除来源") { store(extras.filter { $0 != source }) } }
+                        HStack { VStack(alignment: .leading) { Text(source.displayLabel + (source.skills ? " · 技能目录" : " · 入口文件")).bold(); Text(source.path).font(.caption).textSelection(.enabled) }; Spacer()
+                            if extras.contains(where: { $0.id == source.id }) { Button("移除自定义来源") { store(extras.filter { $0.id != source.id }) } }
                         }.padding(.vertical, 4)
                     }
                 } else {
@@ -201,13 +232,14 @@ struct MainView: View {
                         VStack(alignment: .leading) {
                             Text("\(visible.count) 项").font(.caption).foregroundStyle(.secondary)
                             List(visible, selection: $selection) { item in
-                                VStack(alignment: .leading, spacing: 4) { Text(item.name).bold(); Text(item.source.label).font(.caption).foregroundStyle(.secondary) }.padding(.vertical, 3).tag(item.id)
+                                VStack(alignment: .leading, spacing: 4) { Text(item.name).bold(); Text(item.source.displayLabel).font(.caption).foregroundStyle(.secondary) }.padding(.vertical, 3).tag(item.id)
                                     .contextMenu { if item.source.skills { Button("删除技能…", role: .destructive) { confirmDeletion(item) } } }
                             }
                         }.frame(minWidth: 190, idealWidth: 240)
                         VStack(alignment: .leading, spacing: 12) {
                             if let item = current {
                                 Text(item.name).font(.title2.bold())
+                                if item.source.software.count > 1 { Text(item.source.software.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
                                 Text(item.url.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                 HStack { Button(item.exists ? "编辑" : "创建入口") { edit(item) }
                                     if item.source.skills { Button("删除技能…", role: .destructive) { confirmDeletion(item) } }
@@ -215,7 +247,7 @@ struct MainView: View {
                                 }
                                 Divider()
                                 ScrollView { Text(item.exists ? preview : "此位置尚无入口文件。").font(.system(.body, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                            } else { Text(visible.isEmpty ? "没有匹配的项目" : "选择一项以查看内容").foregroundStyle(.secondary) }
+                            } else { Text(visible.isEmpty ? emptyMessage : "选择一项以查看内容").foregroundStyle(.secondary) }
                             Spacer(minLength: 0)
                         }.padding(.leading, 14).frame(minWidth: 290, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
@@ -239,12 +271,12 @@ struct MainView: View {
         .sheet(isPresented: $newSkill) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("新建技能").font(.title2.bold())
-                Picker("技能目录", selection: $destination) { ForEach(sources.filter { $0.skills }) { Text($0.label).tag($0.id) } }
+                Picker("技能目录", selection: $destination) { ForEach(sourceChoices) { Text($0.displayLabel + " · " + $0.path).tag($0.id) } }
                 if let source = sources.first(where: { $0.id == destination }) { Text(source.path).font(.caption).foregroundStyle(.secondary) }
                 TextField("技能名，例如 review-notes", text: $name)
                 HStack { Spacer(); Button("取消") { newSkill = false }; Button("创建") {
                     guard let source = sources.first(where: { $0.id == destination }) else { return }
-                    do { let url = try Library.createSkill(name, in: source); filter = LibraryFilter(sourceID: source.id); reload(preferred: Item(url: url, source: source).id); newSkill = false }
+                    do { let url = try Library.createSkill(name, in: source); filter.query = ""; filter.sourceID = source.id; reload(preferred: Item(url: url, source: source).id); newSkill = false }
                     catch { self.error = error.localizedDescription; newSkill = false }
                 }.keyboardShortcut(.defaultAction) }
             }.padding(24).frame(width: 440)

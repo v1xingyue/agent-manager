@@ -7,6 +7,7 @@ struct Source: Hashable, Codable, Identifiable {
     var apps: [String]? = nil
     var scope: String? = nil
     var software: [String] { apps ?? ["自定义"] }
+    var displayLabel: String { software.count > 1 ? "共享 · " + location : label }
     var location: String { scope ?? "自定义" }
     var id: String { "\(skills)|\(path)" }
     var url: URL { URL(fileURLWithPath: path) }
@@ -18,80 +19,24 @@ struct Item: Identifiable {
     let id: String
     let name: String
     let exists: Bool
+    let singleFile: Bool
     let searchText: String
 
-    init(url: URL, source: Source, body: String = "") {
+    init(url: URL, source: Source, body: String = "", singleFile: Bool = false) {
+        self.singleFile = singleFile
         self.url = url
         self.source = source
         id = source.id + "|" + url.path
-        name = source.skills ? url.deletingLastPathComponent().lastPathComponent : url.lastPathComponent
+        name = singleFile ? url.deletingPathExtension().lastPathComponent : source.skills ? url.deletingLastPathComponent().lastPathComponent : url.lastPathComponent
         exists = source.skills || FileManager.default.fileExists(atPath: url.path)
-        searchText = (name + " " + source.label + " " + url.path + "\n" + body).lowercased()
+        searchText = (name + " " + source.software.joined(separator: " ") + " " + source.label + " " + url.path + "\n" + body).lowercased()
     }
 
 }
 
 enum Library {
     static func sources(home: URL, project: URL?, extras: [Source]) -> [Source] {
-        var result = [Source]()
-        func add(_ label: String, _ base: URL, _ path: String, _ skills: Bool, apps: [String]? = nil) {
-            let parts = label.components(separatedBy: " · ")
-            let scope = parts.last == "个人" ? "个人" : (base == project ? "项目" : "工作区")
-            result.append(Source(label: label, path: base.appendingPathComponent(path).path, skills: skills,
-                                 apps: apps ?? [parts[0]], scope: scope))
-        }
-        let codex = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
-        add("Claude Code · 个人", home, ".claude/skills", true)
-        add("Codex · 个人", codex, "skills", true)
-        add("共享 · 个人", home, ".agents/skills", true)
-        add("Claude Code · 个人", home, ".claude/CLAUDE.md", false)
-        add("Codex · 个人", codex, "AGENTS.md", false)
-        func configDir(_ variable: String, _ fallback: String) -> URL {
-            if let value = ProcessInfo.processInfo.environment[variable], !value.isEmpty {
-                return URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
-            }
-            return home.appendingPathComponent(fallback)
-        }
-        let pi = configDir("PI_CODING_AGENT_DIR", ".pi/agent")
-        let hermes = configDir("HERMES_HOME", ".hermes")
-        let claw = configDir("OPENCLAW_STATE_DIR", ".openclaw")
-        let opencode = configDir("XDG_CONFIG_HOME", ".config").appendingPathComponent("opencode")
-        for (label, root, entry) in [
-            ("Pi", pi, "AGENTS.md"), ("Hermes Agent", hermes, "SOUL.md"),
-            ("Gemini CLI", home.appendingPathComponent(".gemini"), "GEMINI.md"),
-            ("OpenCode", opencode, "AGENTS.md")
-        ] {
-            add(label + " · 个人", root, "skills", true)
-            add(label + " · 个人", root, entry, false)
-        }
-        add("Cursor · 个人", home, ".cursor/skills", true)
-        add("OpenClaw · 个人", claw, "skills", true)
-        let clawDirs = (try? FileManager.default.contentsOfDirectory(at: claw, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-        let workspaces = [claw.appendingPathComponent("workspace")] + clawDirs.filter {
-            $0.lastPathComponent.hasPrefix("workspace-") && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        }.sorted { $0.path < $1.path }
-        for workspace in workspaces {
-            let label = "OpenClaw · " + workspace.lastPathComponent
-            add(label, workspace, "skills", true)
-            for entry in ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"] {
-                add(label, workspace, entry, false)
-            }
-        }
-        if let project {
-            add("Claude Code · 项目", project, ".claude/skills", true)
-            add("共享 · 项目", project, ".agents/skills", true)
-            add("Claude Code · 项目", project, "CLAUDE.md", false)
-            add("Codex / Pi / Hermes / OpenCode / Cursor · 项目", project, "AGENTS.md", false, apps: ["Codex", "Pi", "Hermes Agent", "OpenCode", "Cursor"])
-            for (label, path) in [("Pi", ".pi/skills"), ("Cursor", ".cursor/skills"), ("OpenCode", ".opencode/skills"), ("Gemini CLI", ".gemini/skills")] {
-                add(label + " · 项目", project, path, true)
-            }
-            add("Gemini CLI · 项目", project, "GEMINI.md", false)
-            for path in [".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.override.md"] where FileManager.default.fileExists(atPath: project.appendingPathComponent(path).path) {
-                add(path == "AGENTS.override.md" ? "Codex · 项目" : "Claude Code · 项目", project, path, false)
-            }
-        }
-        var seen = Set<String>()
-        return (result + extras).filter { seen.insert($0.id).inserted }
+        Compatibility.sources(home: home, project: project, extras: extras, environment: ProcessInfo.processInfo.environment)
     }
 
     static func items(_ source: Source) throws -> [Item] {
@@ -105,6 +50,17 @@ enum Library {
             let real = folder.resolvingSymlinksInPath().standardizedFileURL.path
             guard !ancestors.contains(real) else { return }
             let children = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: real, isDirectory: true), includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            if ancestors.isEmpty {
+                let owners = source.software.filter { ["Pi", "Kimi Code CLI", "OpenHands CLI"].contains($0) }
+                if !owners.isEmpty {
+                    let owner = Source(label: owners.joined(separator: " / ") + " · " + source.location, path: source.path, skills: true, apps: owners, scope: source.scope)
+                    for file in children where file.pathExtension.lowercased() == "md" && file.lastPathComponent.lowercased() != "skill.md" {
+                        guard (try? file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                        let logical = folder.appendingPathComponent(file.lastPathComponent)
+                        found.append(Item(url: logical, source: owner, body: (try? String(contentsOf: logical, encoding: .utf8)) ?? "", singleFile: true))
+                    }
+                }
+            }
             for child in children where (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true || (try? child.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 let location = folder.appendingPathComponent(child.lastPathComponent, isDirectory: true)
                 let manifest = location.appendingPathComponent("SKILL.md")
@@ -134,9 +90,12 @@ enum Library {
     }
 
     static func trashTarget(for item: Item) throws -> TrashTarget {
-        let folder = item.url.deletingLastPathComponent()
+        let folder = item.singleFile ? item.url : item.url.deletingLastPathComponent()
         let root = item.source.url.standardizedFileURL.path
-        guard item.source.skills, item.url.lastPathComponent == "SKILL.md",
+        let validManifest = item.singleFile
+            ? item.url.pathExtension.lowercased() == "md" && item.url.deletingLastPathComponent().standardizedFileURL.path == root
+            : item.url.lastPathComponent == "SKILL.md"
+        guard item.source.skills, validManifest,
               folder.standardizedFileURL.path.hasPrefix(root == "/" ? "/" : root + "/"),
               folder.standardizedFileURL.path != root,
               (try item.url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
@@ -151,7 +110,7 @@ enum Library {
         let target = parent.appendingPathComponent(folder.lastPathComponent, isDirectory: false)
         let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
         let kind = attributes[.type] as? FileAttributeType
-        guard kind == .typeDirectory || kind == .typeSymbolicLink,
+        guard kind == (item.singleFile ? .typeRegular : .typeDirectory) || kind == .typeSymbolicLink,
               let inode = attributes[.systemFileNumber] as? NSNumber,
               let device = attributes[.systemNumber] as? NSNumber else {
             throw Failure("无法识别技能目录，请刷新后重试。")

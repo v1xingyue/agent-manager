@@ -16,7 +16,7 @@ for points in 16 32 128 256 512; do
     done
 done
 iconutil -c icns "$icons" -o "$bundle/Resources/AppIcon.icns"
-swiftc -O -target "$(uname -m)-apple-macos13.0" App.swift Library.swift Software.swift SoftwareView.swift -o "$bundle/MacOS/AgentManager"
+swiftc -O -target "$(uname -m)-apple-macos13.0" App.swift Library.swift Compatibility.swift Software.swift SoftwareView.swift -o "$bundle/MacOS/AgentManager"
 cat > "$bundle/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

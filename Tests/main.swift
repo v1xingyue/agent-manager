@@ -128,3 +128,37 @@ func checkSoftware(in base: URL) throws {
 
 try checkSoftware(in: fixture.appendingPathComponent("machine"))
 print("Software install, uninstall, residual purge and ownership checks passed")
+
+func checkCompatibility(in home: URL) throws {
+    let fm = FileManager.default
+    let project = home.appendingPathComponent("project")
+    let rule = project.appendingPathComponent(".cursor/rules/testing.mdc")
+    try Library.write(rule, original: nil, content: "test rule")
+    let shared = project.appendingPathComponent(".agents/skills")
+    let custom = Source(label: "Example", path: shared.path, skills: true, apps: ["Example"], scope: "自定义")
+    try Library.write(home.appendingPathComponent(".openclaw/openclaw.json"), original: nil,
+                      content: "{agents: {list: [{workspace: '~/other-workspace'}]}}")
+    let sources = Compatibility.sources(home: home, project: project, extras: [custom], environment: [:])
+    precondition(sources.contains { $0.path == home.appendingPathComponent("other-workspace/skills").path && $0.software == ["OpenClaw"] })
+    let names = Set(AgentSoftware.all.map(\.name))
+    precondition(names.isSubset(of: Set(sources.filter { !$0.skills }.flatMap(\.software))))
+    precondition(names.subtracting(["Aider"]).isSubset(of: Set(sources.filter(\.skills).flatMap(\.software))))
+    precondition(!sources.contains { $0.skills && $0.software.contains("Aider") })
+    precondition(sources.filter { $0.path == shared.path }.count == 1)
+    let merged = sources.first { $0.path == shared.path }!
+    precondition(["Codex CLI", "Pi", "Kimi Code CLI", "Example"].allSatisfy(merged.software.contains))
+    let entry = project.appendingPathComponent("AGENTS.md")
+    precondition(sources.filter { $0.path == entry.path }.count == 1)
+    precondition(sources.contains { $0.path == rule.path && $0.software == ["Cursor"] })
+    let folderSkill = try Library.createSkill("toolbox", in: merged)
+    let file = shared.appendingPathComponent("standalone.md")
+    try Library.write(file, original: nil, content: "独立技能")
+    let rows = try Library.items(merged)
+    let flat = rows.first { $0.url.path == file.path }!
+    precondition(flat.singleFile && flat.name == "standalone")
+    precondition(LibraryFilter(app: "Codex CLI").apply(rows, skills: true).count == 1)
+    let plan = try Library.trashTarget(for: flat)
+    precondition(plan.url.path == file.resolvingSymlinksInPath().path && fm.fileExists(atPath: folderSkill.path))
+}
+try checkCompatibility(in: fixture.appendingPathComponent("layouts"))
+print("Compatibility checks passed for all built-in products, shared sources, rules and standalone skills")

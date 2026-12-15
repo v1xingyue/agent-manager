@@ -2,7 +2,7 @@
 
 # Agent Manager
 
-一个用 SwiftUI 编写的 macOS 本地应用，用来搜索和编辑不同 Agent 已有的技能与指令文件。可以直接打开各工具自己的目录，保留原来的文件布局。
+面向各类本地 Agent 的 macOS 管理器。按 Agent 查看软件安装、技能和指令入口，直接编辑工具使用的文件。目前内置 18 个产品的适配，也可以按名称登记其他 Agent 的技能目录与入口文件。
 
 ## 从源码运行
 
@@ -24,17 +24,36 @@ open "Agent Manager.app"
 - **编辑或移除**。编辑器直接保存到原路径，并在检测到外部改动时提示冲突。删除技能会先显示实际路径，确认后移到废纸篓。选中符号链接时移动链接本身，选中原件时移动整个技能目录。
 - **扩展来源**。在「配置来源」添加技能根目录或单个入口文件。技能扫描支持分类子目录与链接。其他程序修改文件后，按 ⌘R 刷新索引。
 
-## 内置来源
+## 技能与入口兼容范围
 
-| 软件 | 识别示例 |
-| --- | --- |
-| Claude Code、Codex | 个人技能、项目配置、`CLAUDE.md`、`AGENTS.md` |
-| Pi、Hermes Agent | Pi 个人和项目技能、Hermes 个人技能与 `SOUL.md` |
-| OpenClaw | 默认状态目录内的个人技能、工作区技能及 `AGENTS.md`、`SOUL.md` 等工作区文件 |
-| Gemini CLI、OpenCode、Cursor | 工具专用技能目录、所选项目中的指令文件 |
-| 共享技能 | 用户及项目的 `.agents/skills` |
+从「本机软件」选择 Agent 后，点击「查看技能」或「查看入口」。选择项目根目录后，项目规则也会出现在列表中。同一份文件可归属多个 Agent，编辑共享入口会影响所有读取它的工具。
 
-非默认位置可手动添加。范围筛选反映文件所在位置；各 Agent 的加载优先级及启用状态由相应工具决定。
+| Agent | 技能目录示例 | 指令或规则入口示例 |
+| --- | --- | --- |
+| Claude Code | `.claude/skills` | `CLAUDE.md`、`.claude/rules/*.md` |
+| Codex CLI | `~/.codex/skills`、`.agents/skills` | `AGENTS.md`、已有的 `AGENTS.override.md` |
+| Pi | `~/.pi/agent/skills`、`.pi/skills` | `AGENTS.md`、`~/.pi/agent/SYSTEM.md` |
+| OpenClaw | `~/.openclaw/skills`、工作区的 `skills` | 工作区的 `AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md` |
+| Hermes Agent | `.hermes/skills` | `~/.hermes/SOUL.md`、项目 `AGENTS.md` |
+| OpenCode | `~/.config/opencode/skills`、`.opencode/skills` | `AGENTS.md` |
+| Gemini CLI | `.gemini/skills` | `GEMINI.md` |
+| Cursor | `.cursor/skills`、`.agents/skills` | `.cursor/rules/*.mdc`、`AGENTS.md` |
+| GitHub Copilot CLI | `~/.copilot/skills`、`.github/skills` | `.github/copilot-instructions.md`、`.github/instructions/*.instructions.md` |
+| Qwen Code | `.qwen/skills` | `AGENTS.md`、`QWEN.md`（按版本和配置） |
+| Cline | `.cline/skills`、`.clinerules/skills` | `.clinerules` 单文件、`.clinerules/*.md`、`.cline/rules/*.md` |
+| Continue | `.continue/skills` | `.continue/rules/*.md` |
+| Kilo Code | `~/.kilo/skills`、`.agents/skills` | `AGENTS.md`、`.kilocode/rules/*.md` |
+| Goose | `~/.config/goose/skills`、`.agents/skills` | 个人和项目的 `.goosehints` |
+| Aider | 约定文件通过配置的 `read` 选项引用 | 个人和项目的 `.aider.conf.yml` |
+| OpenHands CLI | `.openhands/skills` | 项目 `AGENTS.md` |
+| Amp | `~/.config/agents/skills`、项目 `.agents/skills` | `~/.config/amp/AGENTS.md`、项目 `AGENTS.md` |
+| Kimi Code CLI | `.kimi/skills`、`.agents/skills` | 项目 `AGENTS.md` |
+
+- 支持标准目录型 `SKILL.md`；Pi、OpenHands 和 Kimi 的技能目录还会扫描根层独立 Markdown 技能。项目规则目录扫描表中对应后缀的直接子文件。
+- 在「配置来源」添加文件或目录时，可选已有 Agent 或输入新的名称。自定义 Agent 会出现在软件列表，也可按名称筛选。安装和卸载操作需要对应的软件适配。
+- 列表展示工具可能使用的位置，各版本的启用状态、文件优先级及覆盖关系由 Agent 自身决定。例如 Kimi 可按配置选择不同的技能根目录。OpenClaw 会识别默认工作区及本地配置显式指定的工作区。
+
+[技能目录对照表](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) · [Cline 规则](https://github.com/cline/cline/blob/main/docs/customization/cline-rules.mdx) · [Goose 项目指令](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-goosehints.md) · [Kimi 技能](https://github.com/MoonshotAI/kimi-cli/blob/main/docs/en/customization/skills.md) · [Aider 配置](https://aider.chat/docs/config/aider_conf.html)
 
 ## 开发与验证
 
