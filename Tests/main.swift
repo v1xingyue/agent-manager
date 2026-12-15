@@ -46,3 +46,85 @@ let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID
 defer { try? FileManager.default.removeItem(at: fixture) }
 try checkLibrary(in: fixture)
 print("Library regression checks passed")
+
+// A fake package manager uses an isolated prefix. All install and removal
+// commands below are directed at this fixture, including the final purge.
+func checkSoftware(in base: URL) throws {
+    let fm = FileManager.default
+    let bin = base.appendingPathComponent("bin")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    let mock = bin.appendingPathComponent("npm")
+    try """
+    #!/bin/sh
+    set -eu
+    prefix=${0%/bin/npm}
+    pkg="$prefix/lib/node_modules/@openai/codex"
+    case "$1" in
+      prefix) echo diagnostic >&2; echo "$prefix" ;;
+      install) /bin/mkdir -p "$pkg"; echo '{}' > "$pkg/package.json" ;;
+      uninstall)
+        /bin/rm "$pkg/package.json"; /bin/rmdir "$pkg"
+        if [ -f "$prefix/another-copy" ]; then echo fixture > "$prefix/bin/codex"; /bin/chmod +x "$prefix/bin/codex"; fi
+        ;;
+      *) exit 13 ;;
+    esac
+    """.write(to: mock, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mock.path)
+    let agent = AgentSoftware.all.first { $0.command == "codex" }!
+    var inventory = SoftwareInventory(home: base, searchPaths: [bin.path], environment: [:])
+    inventory.scan()
+    func run(_ operation: SoftwareOperation) throws {
+        let steps = try operation.steps(inventory.rows[agent.id]!)
+        let text = inventory.execute(SoftwarePlan(agent: agent, operation: operation, steps: steps)) { target in
+            precondition(target.path.hasPrefix(base.resolvingSymlinksInPath().path + "/"))
+            try fm.moveItem(atPath: target.path, toPath: base.appendingPathComponent("fixture-trash").path)
+        }
+        precondition(text.contains("完成。"), text)
+    }
+    try run(.install(inventory.rows[agent.id]!.installs.first!))
+    let stateDir = base.appendingPathComponent(".codex")
+    try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    try run(.remove(inventory.rows[agent.id]!.removals.first!))
+    precondition(fm.fileExists(atPath: stateDir.path))
+    try run(.purge)
+    precondition(!fm.fileExists(atPath: stateDir.path))
+    // A changed target invalidates the plan before any package or data is touched.
+    try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    inventory.scan()
+    let stale = SoftwarePlan(agent: agent, operation: .purge, steps: try SoftwareOperation.purge.steps(inventory.rows[agent.id]!))
+    try fm.moveItem(at: stateDir, to: base.appendingPathComponent("old-config"))
+    try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    let staleResult = inventory.execute(stale) { _ in fatalError("Moved an unconfirmed target") }
+    precondition(staleResult.contains("重新查看") && fm.fileExists(atPath: stateDir.path))
+
+    // Simulate a second install becoming visible after the package manager exits.
+    try run(.install(inventory.rows[agent.id]!.installs.first!))
+    try Data().write(to: base.appendingPathComponent("another-copy"))
+    let purge = SoftwarePlan(agent: agent, operation: .purge, steps: try SoftwareOperation.purge.steps(inventory.rows[agent.id]!))
+    let incomplete = inventory.execute(purge) { _ in fatalError("Purged data still used by another install") }
+    precondition(incomplete.contains("仍有软件副本") && fm.fileExists(atPath: stateDir.path))
+
+    let jobs = base.appendingPathComponent("Library/LaunchAgents")
+    try fm.createDirectory(at: jobs, withIntermediateDirectories: true)
+    let label = "ai.hermes.gateway-fixture-" + UUID().uuidString
+    let plist: [String: Any] = ["Label": label, "ProgramArguments": ["/fixture/bin/hermes", "gateway"]]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: jobs.appendingPathComponent(label + ".plist"))
+    inventory.scan()
+    precondition(inventory.rows["Hermes Agent"]!.services.count == 1)
+
+    let shared = base.appendingPathComponent(".agents")
+    try fm.createDirectory(at: shared, withIntermediateDirectories: true)
+    let external = base.appendingPathComponent("redirect")
+    try fm.createSymbolicLink(at: external, withDestinationURL: shared)
+    try Data().write(to: shared.appendingPathComponent("child"))
+    precondition(inventory.personalTarget("redirect/child") == nil)
+    var unknown = SoftwareState()
+    unknown.blockers = ["unknown owner"]
+    do { _ = try SoftwareOperation.purge.steps(unknown); fatalError("Allowed purge with unknown owner") }
+    catch is Library.Failure {}
+    precondition(Set(AgentSoftware.all.map(\.id)).count == AgentSoftware.all.count)
+}
+
+try checkSoftware(in: fixture.appendingPathComponent("machine"))
+print("Software install, uninstall, residual purge and ownership checks passed")

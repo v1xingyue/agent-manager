@@ -46,3 +46,39 @@ open "Agent Manager.app"
 `Library.swift` 负责来源发现、全文匹配、文件写入及废纸篓操作。`App.swift` 包含 SwiftUI 界面。回归检查使用临时目录，覆盖中英文搜索、软件筛选、保存冲突、链接识别和跨目录删除保护。欢迎通过 Issues 提供复现步骤，或通过 Pull Request 贡献改进。报告目录相关问题时，可将用户名和项目路径替换为示例。
 
 [MIT License](LICENSE)
+
+## 本机软件
+
+侧栏的「本机软件」检测当前用户的安装记录，支持 18 个本地 Agent 产品。软件目录中的 CLI、桌面应用及编辑器扩展各有独立的安装渠道。
+
+| 产品 | 可选安装渠道 |
+| --- | --- |
+| Claude Code、Codex CLI、Pi、OpenClaw、OpenCode、Gemini CLI、GitHub Copilot CLI、Qwen Code | Homebrew、npm（按产品提供对应包） |
+| Hermes Agent、Goose | Homebrew |
+| Cursor | Homebrew 的 Cursor CLI。桌面版通过官方页面获取，应用可识别已安装的 Cursor.app |
+| Cline、Continue、Kilo Code | npm CLI、VS Code 扩展 |
+| Aider | Homebrew、uv |
+| OpenHands CLI、Kimi Code CLI | uv |
+| Amp | npm |
+
+- **添加 / 安装**会显示本机可用渠道及具体命令。安装完成后，程序重新检查该渠道的安装记录。
+- **卸载**处理所选副本。npm 卸载绑定具体前缀，可区分多个 Node 环境；部分原生安装、pnpm 和 Bun 全局安装也可识别。
+- **彻底卸载**先列出可识别的软件副本和已有的专用数据路径，输入产品名后执行。确认清单中的配置、凭据文件、会话和工作区可能具有长期价值，移入废纸篓后可在 Finder 中查看。经核对的 OpenClaw、Hermes 用户级 Gateway 服务会随清单停用，启动配置移入废纸篓。操作中断时会重新检测并报告进度。
+- 清理范围以清单为准。系统钥匙串、云账户、项目内配置和跨工具共用的技能目录由使用者单独管理。来源不明的命令、宿主应用内嵌组件、未知后台服务或目录重定向会显示在详情中。此时仍可单独卸载已确认归属的副本。
+
+### 名单依据
+
+2026-12-15 选取编码 Agent、终端助手及个人 Agent 中支持在 Mac 上运行的项目。下表为 npm 在 2026-12-07 至 2026-12-13 记录的包下载量，包含自动化安装和重复下载。GitHub Stars 和 npm 下载量各自反映项目关注度及包分发量，两者都无法直接换算为活跃用户。
+
+| npm 包 | 当周下载量 |
+| --- | ---: |
+| @openai/codex | 31,190,733 |
+| @anthropic-ai/claude-code | 12,169,028 |
+| @earendil-works/pi-coding-agent | 10,523,106 |
+| opencode-ai | 3,236,446 |
+| @github/copilot | 2,366,918 |
+| openclaw | 1,925,204 |
+| @google/gemini-cli | 635,029 |
+| @qwen-code/qwen-code | 373,403 |
+
+[可复核的 npm 周下载量查询示例](https://api.npmjs.org/downloads/point/2026-12-07:2026-12-13/@openai/codex) · [OpenClaw](https://github.com/openclaw/openclaw) · [Hermes Agent](https://github.com/NousResearch/hermes-agent) · [社区维护的 Agent 技能目录表](https://github.com/vercel-labs/skills/blob/main/docs/agents.md)

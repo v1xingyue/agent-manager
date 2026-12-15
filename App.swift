@@ -2,9 +2,9 @@ import SwiftUI
 import AppKit
 
 enum SectionKind: String, CaseIterable {
-    case skills = "技能库", entries = "Agent 入口", sources = "配置来源"
+    case skills = "技能库", entries = "Agent 入口", sources = "配置来源", software = "本机软件"
     var icon: String {
-        switch self { case .skills: return "square.grid.2x2"; case .entries: return "doc.text"; case .sources: return "folder" }
+        switch self { case .skills: return "square.grid.2x2"; case .entries: return "doc.text"; case .sources: return "folder"; case .software: return "macwindow" }
     }
 }
 
@@ -43,6 +43,7 @@ private struct PreviewKey: Equatable { let id: String?; let revision: Int }
 struct MainView: View {
     @AppStorage("project") var project = ""
     @AppStorage("sources") var extraData = Data()
+    @StateObject var software = SoftwareModel()
     @State var section = SectionKind.skills
     @State var filter = LibraryFilter()
     @State var catalog = Catalog()
@@ -65,7 +66,7 @@ struct MainView: View {
     var current: Item? { visible.first { $0.id == selection } }
 
     func applyFilter(preferred: String? = nil) {
-        visible = section == .sources ? [] : filter.apply(catalog.items, skills: section == .skills)
+        visible = (section == .sources || section == .software) ? [] : filter.apply(catalog.items, skills: section == .skills)
         if let preferred, visible.contains(where: { $0.id == preferred }) { selection = preferred }
         else if current == nil { selection = visible.first?.id }
     }
@@ -156,7 +157,7 @@ struct MainView: View {
                             .background(section == part ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7))
                     }.buttonStyle(.plain)
                 }
-                if section != .sources { Divider(); softwareFilters }
+                if section == .skills || section == .entries { Divider(); softwareFilters }
                 Spacer(minLength: 0)
                 Text(project.isEmpty ? "个人配置" : URL(fileURLWithPath: project).lastPathComponent).font(.headline).lineLimit(1).help(project)
                 Button("选择项目…") { if let url = choose(true, title: "选择项目根目录") { project = url.path; filter.sourceID = ""; reload() } }
@@ -168,9 +169,9 @@ struct MainView: View {
                     if section == .skills { Button("新建技能") { destination = filter.sourceID.isEmpty ? (sourceChoices.first?.id ?? sources.first { $0.skills }?.id ?? "") : filter.sourceID; name = ""; newSkill = true } }
                     if section == .sources { Menu("添加来源") { Button("技能目录…") { addSource(true) }; Button("入口文件…") { addSource(false) } } }
                     if loading { ProgressView().controlSize(.small).help("正在扫描配置目录") }
-                    Button { reload() } label: { Image(systemName: "arrow.clockwise") }.help("刷新").keyboardShortcut("r")
+                    if section != .software { Button { reload() } label: { Image(systemName: "arrow.clockwise") }.help("刷新").keyboardShortcut("r") }
                 }
-                if section == .sources {
+                if section == .software { SoftwareView(model: software) } else if section == .sources {
                     List(sources) { source in
                         HStack { VStack(alignment: .leading) { Text(source.label + (source.skills ? " · 技能目录" : " · 入口文件")).bold(); Text(source.path).font(.caption).textSelection(.enabled) }; Spacer()
                             if extras.contains(source) { Button("移除来源") { store(extras.filter { $0 != source }) } }
