@@ -68,6 +68,8 @@ struct MainView: View {
     @State var section = SectionKind.skills
     @State var filter = LibraryFilter()
     @State var catalog = Catalog()
+    @State var duplicates = [String: [Item]]()
+    @State var managing: CopyGroup?
     @State var visible = [Item]()
     @State var scanTask: Task<Void, Never>?
     @State var loading = false
@@ -105,6 +107,15 @@ struct MainView: View {
     }
     var current: Item? { visible.first { $0.id == selection } }
 
+    func setCatalog(_ snapshot: Catalog) {
+        catalog = snapshot
+        duplicates = Item.groups(snapshot.items)
+    }
+    func manage(_ item: Item) {
+        guard let rows = duplicates[item.skillKey] else { return }
+        let initial = rows.first { $0.id == item.id } ?? rows[0]
+        managing = CopyGroup(items: rows, initial: initial)
+    }
     func applyFilter(preferred: String? = nil) {
         visible = (section == .sources || section == .software) ? [] : filter.apply(catalog.items, skills: section == .skills)
         if let preferred, visible.contains(where: { $0.id == preferred }) { selection = preferred }
@@ -120,7 +131,7 @@ struct MainView: View {
         if changed {
             activeKey = key
             lastScan = nil
-            catalog = Catalog()
+            setCatalog(Catalog())
             applyFilter()
         }
         let folder = project.isEmpty ? nil : URL(fileURLWithPath: project)
@@ -131,7 +142,7 @@ struct MainView: View {
             defer { if scanID == id { loading = false } }
             if changed && !force, let cached = await ScanCache.shared.read(key, as: Catalog.self) {
                 guard !Task.isCancelled, scanID == id else { return }
-                catalog = cached.value
+                setCatalog(cached.value)
                 lastScan = cached.scanned
                 applyFilter()
                 revision += 1
@@ -150,7 +161,7 @@ struct MainView: View {
             do {
                 let snapshot = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
                 guard !Task.isCancelled, scanID == id else { return }
-                catalog = snapshot
+                setCatalog(snapshot)
                 lastScan = Date()
                 if !sourceChoices.contains(where: { $0.id == filter.sourceID }) { filter.sourceID = "" }
                 applyFilter()
@@ -171,7 +182,7 @@ struct MainView: View {
         scanID = UUID()
         scanTask?.cancel()
         loading = false
-        catalog = snapshot
+        setCatalog(snapshot)
         applyFilter(preferred: preferred)
         revision += 1
         ScanCache.shared.store(ScanSnapshot(scanned: lastScan ?? .distantPast, value: snapshot), key: activeKey, invalidateOtherLibraries: true)
@@ -193,7 +204,7 @@ struct MainView: View {
                             Text(app.isEmpty ? "全部软件" : app)
                             Spacer()
                             if filter.app == app { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-                        }.padding(.horizontal, 8).padding(.vertical, 4)
+                        }.frame(maxWidth: .infinity, minHeight: 26, alignment: .leading).padding(.horizontal, 8)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
@@ -279,6 +290,7 @@ struct MainView: View {
                 ForEach(SectionKind.allCases, id: \.self) { part in
                     Button { section = part; filter = LibraryFilter(); applyFilter() } label: {
                         Label(part.rawValue, systemImage: part.icon).frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                            .contentShape(Rectangle())
                             .background(section == part ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7))
                     }.buttonStyle(.plain)
                 }
@@ -342,13 +354,26 @@ struct MainView: View {
                         VStack(alignment: .leading) {
                             Text("\(visible.count) 项").font(.caption).foregroundStyle(.secondary)
                             List(visible, selection: $selection) { item in
-                                VStack(alignment: .leading, spacing: 4) { Text(item.name).bold(); Text(item.source.displayLabel).font(.caption).foregroundStyle(.secondary) }.padding(.vertical, 3).tag(item.id)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.name).bold()
+                                    Text(item.source.displayLabel).font(.caption).foregroundStyle(.secondary)
+                                    if item.source.skills, let group = duplicates[item.skillKey] {
+                                        Label("重复 ×" + String(group.count) + " · " + item.linkLabel, systemImage: item.linkLabel == "实体" ? "square.stack" : "link")
+                                            .font(.caption.bold()).foregroundStyle(selection == item.id ? Color.primary : Color.orange)
+                                    } else if item.source.skills && item.linkLabel != "实体" {
+                                        Label(item.linkLabel, systemImage: "link").font(.caption)
+                                    }
+                                }.padding(.vertical, 3).tag(item.id)
+                                    .listRowBackground(item.source.skills && duplicates[item.skillKey] != nil && selection != item.id ? Color.orange.opacity(0.13) : Color.clear)
                                     .contextMenu { if item.source.skills { Button("删除技能…", role: .destructive) { confirmDeletion(item) } } }
                             }
                         }.frame(minWidth: 190, idealWidth: 240)
                         VStack(alignment: .leading, spacing: 12) {
                             if let item = current {
                                 Text(item.name).font(.title2.bold())
+                                if item.source.skills, let group = duplicates[item.skillKey] {
+                                    Button("统一管理 " + String(group.count) + " 个位置…") { manage(item) }
+                                }
                                 if item.source.software.count > 1 { Text(item.source.software.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
                                 Text(item.url.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                 HStack { Button(item.exists ? "编辑" : "创建入口") { edit(item) }
@@ -391,6 +416,13 @@ struct MainView: View {
                 try Task.checkCancellation()
                 preview = value
             } catch { if !Task.isCancelled { preview = error.localizedDescription } }
+        }
+        .sheet(item: $managing) { group in
+            CopyManagementView(group: group) {
+                var updated = catalog
+                for item in group.items { updated.update(item) }
+                acceptChange(updated)
+            }
         }
         .sheet(item: $draft) { item in Editor(item) { updateItem(item.item) } }
         .sheet(isPresented: $newSkill) {

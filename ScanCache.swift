@@ -35,7 +35,7 @@ final class ScanCache: Sendable {
 
     static func libraryKey(project: String, extras: Data) -> String {
         let vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH", "XDG_CONFIG_HOME"]
-        let context = ["library-v2", project, extras.base64EncodedString()] + vars.map { ProcessInfo.processInfo.environment[$0] ?? "" }
+        let context = ["library-v3", project, extras.base64EncodedString()] + vars.map { ProcessInfo.processInfo.environment[$0] ?? "" }
         let hash = SHA256.hash(data: Data(context.joined(separator: "\u{0}").utf8))
         return "library-" + hash.map { String(format: "%02x", $0) }.joined()
     }

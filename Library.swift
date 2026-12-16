@@ -19,6 +19,8 @@ struct Item: Codable, Identifiable {
     let id: String
     let name: String
     let exists: Bool
+    let skillKey: String
+    let linkLabel: String
     let singleFile: Bool
     let resolvedPath: String
     let isSourceManifest: Bool
@@ -33,6 +35,15 @@ struct Item: Codable, Identifiable {
         self.source = source
         id = source.id + "|" + url.path
         name = singleFile ? url.deletingPathExtension().lastPathComponent : source.skills ? url.deletingLastPathComponent().lastPathComponent : url.lastPathComponent
+        skillKey = source.skills ? Self.declaredName(body, fallback: name).lowercased() : ""
+        let resource = singleFile ? url : url.deletingLastPathComponent()
+        if source.skills, (try? FileManager.default.destinationOfSymbolicLink(atPath: resource.path)) != nil {
+            linkLabel = singleFile ? "文件软链" : "目录软链"
+        } else if source.skills, !singleFile, (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            linkLabel = "入口软链"
+        } else if source.skills && resource.standardizedFileURL.path != resource.resolvingSymlinksInPath().standardizedFileURL.path {
+            linkLabel = "路径含软链"
+        } else { linkLabel = "实体" }
         exists = source.skills || FileManager.default.fileExists(atPath: url.path)
         searchText = (name + " " + source.software.joined(separator: " ") + " " + source.label + " " + url.path + "\n" + body).lowercased()
     }

@@ -229,3 +229,50 @@ func checkSkillDiscovery(in home: URL) throws {
 }
 try checkSkillDiscovery(in: fixture.appendingPathComponent("discovery"))
 print("System skills, two plugin layouts and single-skill sources passed")
+
+func checkConsolidation(in base: URL) throws {
+    let fm = FileManager.default
+    func resource(_ key: String, script: String) throws -> Item {
+        let src = Source(label: key, path: base.appendingPathComponent(key).path, skills: true)
+        let url = try Library.createSkill("review", in: src)
+        try Library.write(url.deletingLastPathComponent().appendingPathComponent("script"), original: nil, content: script)
+        return try Library.items(src)[0]
+    }
+    let master = try resource("one", script: "A")
+    let copy = try resource("two", script: "A")
+    let variant = try resource("three", script: "B")
+    let plainSource = Source(label: "Pi", path: base.appendingPathComponent("flat").path, skills: true, apps: ["Pi"])
+    let plain = plainSource.url.appendingPathComponent("review.md")
+    try Library.write(plain, original: nil, content: try String(contentsOf: master.url, encoding: .utf8))
+    let standalone = try Library.items(plainSource)[0]
+    let mixed = try CopyPlan.prepare([master, standalone], master: master)
+    try mixed.apply(includeDifferent: false) { try fm.moveItem(at: $0, to: base.appendingPathComponent(UUID().uuidString)) }
+    precondition(plain.resolvingSymlinksInPath().path == master.url.resolvingSymlinksInPath().path)
+    let group = [master, copy, variant]
+    precondition(Item.groups(group)[master.skillKey]?.count == 3)
+    let plan = try CopyPlan.prepare(group, master: master)
+    precondition(plan.replacements(includeDifferent: false).count == 1)
+    precondition(plan.replacements(includeDifferent: true).count == 2)
+    func archive(_ backup: URL) throws {
+        try fm.moveItem(at: backup, to: base.appendingPathComponent(UUID().uuidString))
+    }
+    do {
+        try plan.apply(includeDifferent: false) { _ in throw Library.Failure("fixture: archive failed") }
+        fatalError("Did not report archive failure")
+    } catch is Library.Failure {}
+    precondition(FileTarget.capture(copy.resource.path) == plan.entries.first { $0.id == copy.id }!.snapshot.slot)
+    try plan.apply(includeDifferent: false, discard: archive)
+    precondition(copy.resource.resolvingSymlinksInPath() == master.resource.resolvingSymlinksInPath())
+    let after = try CopyPlan.prepare(group, master: master)
+    precondition(after.replacements(includeDifferent: false).isEmpty)
+    try "changed after preview".write(to: variant.resource.appendingPathComponent("script"), atomically: true, encoding: .utf8)
+    do { try after.apply(includeDifferent: true, discard: archive); fatalError("Accepted stale comparison") }
+    catch is Library.Failure {}
+    let last = try CopyPlan.prepare(group, master: master)
+    try last.apply(includeDifferent: true, discard: archive)
+    let result = try Library.items(variant.source)
+    precondition(result[0].linkLabel == "目录软链")
+    precondition(variant.resource.resolvingSymlinksInPath() == master.resource.resolvingSymlinksInPath())
+}
+try checkConsolidation(in: fixture.appendingPathComponent("consolidation"))
+print("Skill consolidation, resource comparison, link identity, rollback and stale checks passed")

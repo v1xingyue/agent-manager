@@ -105,3 +105,20 @@ open "Agent Manager.app"
 | @qwen-code/qwen-code | 373,403 |
 
 [可复核的 npm 周下载量查询示例](https://api.npmjs.org/downloads/point/2026-12-07:2026-12-13/@openai/codex) · [OpenClaw](https://github.com/openclaw/openclaw) · [Hermes Agent](https://github.com/NousResearch/hermes-agent) · [社区维护的 Agent 技能目录表](https://github.com/vercel-labs/skills/blob/main/docs/agents.md)
+
+## 重复技能
+
+技能库按技能声明中的名称分组；缺少名称时使用目录名或单文件技能的文件名。同名位置在列表中高亮，并标注实体或软链类型。选择一个重复项，点击「统一管理」，选择要保留的原件并查看比较结果。
+
+应用比较文件内容、目录结构、执行权限和链接目标。默认只替换内容相同的副本。选择替换有差异的副本时，确认清单中的旧资源会移到废纸篓。目录型副本链接到原件目录，独立 Markdown 技能可以链接到目录型原件的 `SKILL.md`。移动或删除原件会影响指向它的软链。
+
+## 发布 macOS 安装包
+
+推送 Git 标签或发布带标签的 GitHub Release 后，Actions 分别构建 `Agent-Manager-arm64.dmg` 和 `Agent-Manager-x86_64.dmg`。两份镜像均通过挂载、架构和签名检查后，工作流将其附到同一个 Release。Apple Silicon 选择 arm64，Intel Mac 选择 x86_64。应用使用 ad hoc 签名，尚未进行 Apple 公证。
+
+在 Actions 中从分支手动运行 **macOS DMG release** 可以验证打包并下载两个工作流产物。本地打包命令为：
+
+```sh
+./scripts/package-dmg.sh arm64
+./scripts/package-dmg.sh x86_64
+```
